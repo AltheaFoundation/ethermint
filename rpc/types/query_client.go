@@ -16,12 +16,17 @@
 package types
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/cosmos/cosmos-sdk/types/tx"
 
 	abci "github.com/tendermint/tendermint/abci/types"
+	tmbytes "github.com/tendermint/tendermint/libs/bytes"
 	"github.com/tendermint/tendermint/proto/tendermint/crypto"
+	rpcclient "github.com/tendermint/tendermint/rpc/client"
+	rpctypes "github.com/tendermint/tendermint/rpc/core/types"
+	"google.golang.org/grpc"
 
 	"github.com/cosmos/cosmos-sdk/client"
 
@@ -43,7 +48,7 @@ type QueryClient struct {
 func NewQueryClient(clientCtx client.Context) *QueryClient {
 	return &QueryClient{
 		ServiceClient: tx.NewServiceClient(clientCtx),
-		QueryClient:   evmtypes.NewQueryClient(clientCtx),
+		QueryClient:   evmtypes.NewQueryClient(contextQueryClient{clientCtx}),
 		FeeMarket:     feemarkettypes.NewQueryClient(clientCtx),
 	}
 }
@@ -53,7 +58,7 @@ func NewQueryClient(clientCtx client.Context) *QueryClient {
 // performed at one below this height (at the IAVL version) in order to obtain the correct merkle
 // proof. Proof queries at height less than or equal to 2 are not supported.
 // Issue: https://github.com/cosmos/cosmos-sdk/issues/6567
-func (QueryClient) GetProof(clientCtx client.Context, storeKey string, key []byte) ([]byte, *crypto.ProofOps, error) {
+func (QueryClient) GetProof(ctx context.Context, clientCtx client.Context, storeKey string, key []byte) ([]byte, *crypto.ProofOps, error) {
 	height := clientCtx.Height
 	// ABCI queries at height less than or equal to 2 are not supported.
 	// Base app does not support queries for height less than or equal to 1.
@@ -69,10 +74,36 @@ func (QueryClient) GetProof(clientCtx client.Context, storeKey string, key []byt
 		Prove:  true,
 	}
 
-	abciRes, err := clientCtx.QueryABCI(abciReq)
+	abciRes, err := withABCIContext(ctx, clientCtx).QueryABCI(abciReq)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	return abciRes.Value, abciRes.ProofOps, nil
+}
+
+// SDK v0.46 discards the caller context when it falls back from gRPC to ABCI.
+type contextQueryClient struct{ client.Context }
+
+func (c contextQueryClient) Invoke(ctx context.Context, method string, args, reply interface{}, opts ...grpc.CallOption) error {
+	return withABCIContext(ctx, c.Context).Invoke(ctx, method, args, reply, opts...)
+}
+
+func withABCIContext(ctx context.Context, clientCtx client.Context) client.Context {
+	if clientCtx.Client == nil {
+		return clientCtx
+	}
+	return clientCtx.WithClient(contextABCIClient{Client: clientCtx.Client, ctx: ctx})
+}
+
+type contextABCIClient struct {
+	rpcclient.Client
+	ctx context.Context
+}
+
+func (c contextABCIClient) ABCIQueryWithOptions(_ context.Context, path string, data tmbytes.HexBytes, opts rpcclient.ABCIQueryOptions) (*rpctypes.ResultABCIQuery, error) {
+	if err := c.ctx.Err(); err != nil {
+		return nil, err
+	}
+	return c.Client.ABCIQueryWithOptions(c.ctx, path, data, opts)
 }

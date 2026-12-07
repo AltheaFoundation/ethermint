@@ -1,8 +1,15 @@
 package keeper_test
 
 import (
+	"context"
+	"github.com/evmos/ethermint/x/evm/keeper"
+	"testing"
+
 	"encoding/json"
 	"fmt"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"math/big"
 
 	sdkmath "cosmossdk.io/math"
@@ -793,15 +800,15 @@ func (suite *KeeperTestSuite) TestTraceTx() {
 			enableFeemarket: false,
 		},
 		{
-			msg: "javascript tracer",
+			msg: "native no-op tracer",
 			malleate: func() {
 				traceConfig = &types.TraceConfig{
-					Tracer: "{data: [], fault: function(log) {}, step: function(log) { if(log.op.toString() == \"CALL\") this.data.push(log.stack.peek(0)); }, result: function() { return this.data; }}",
+					Tracer: "noopTracer",
 				}
 				predecessors = []*types.MsgEthereumTx{}
 			},
 			expPass:       true,
-			traceResponse: "[]",
+			traceResponse: "{}",
 		},
 		{
 			msg: "default trace with enableFeemarket",
@@ -818,15 +825,15 @@ func (suite *KeeperTestSuite) TestTraceTx() {
 			enableFeemarket: true,
 		},
 		{
-			msg: "javascript tracer with enableFeemarket",
+			msg: "native no-op tracer with enableFeemarket",
 			malleate: func() {
 				traceConfig = &types.TraceConfig{
-					Tracer: "{data: [], fault: function(log) {}, step: function(log) { if(log.op.toString() == \"CALL\") this.data.push(log.stack.peek(0)); }, result: function() { return this.data; }}",
+					Tracer: "noopTracer",
 				}
 				predecessors = []*types.MsgEthereumTx{}
 			},
 			expPass:         true,
-			traceResponse:   "[]",
+			traceResponse:   "{}",
 			enableFeemarket: true,
 		},
 		{
@@ -1016,14 +1023,14 @@ func (suite *KeeperTestSuite) TestTraceBlock() {
 			traceResponse: "[{\"result\":{\"gas\":34828,\"failed\":false,\"returnValue\":\"0000000000000000000000000000000000000000000000000000000000000001\",\"structLogs\":[{\"pc\":0,\"op\":\"PU",
 		},
 		{
-			msg: "javascript tracer",
+			msg: "native no-op tracer",
 			malleate: func() {
 				traceConfig = &types.TraceConfig{
-					Tracer: "{data: [], fault: function(log) {}, step: function(log) { if(log.op.toString() == \"CALL\") this.data.push(log.stack.peek(0)); }, result: function() { return this.data; }}",
+					Tracer: "noopTracer",
 				}
 			},
 			expPass:       true,
-			traceResponse: "[{\"result\":[]}]",
+			traceResponse: "[{\"result\":{}}]",
 		},
 		{
 			msg: "default trace with enableFeemarket and filtered return",
@@ -1039,14 +1046,14 @@ func (suite *KeeperTestSuite) TestTraceBlock() {
 			enableFeemarket: true,
 		},
 		{
-			msg: "javascript tracer with enableFeemarket",
+			msg: "native no-op tracer with enableFeemarket",
 			malleate: func() {
 				traceConfig = &types.TraceConfig{
-					Tracer: "{data: [], fault: function(log) {}, step: function(log) { if(log.op.toString() == \"CALL\") this.data.push(log.stack.peek(0)); }, result: function() { return this.data; }}",
+					Tracer: "noopTracer",
 				}
 			},
 			expPass:         true,
-			traceResponse:   "[{\"result\":[]}]",
+			traceResponse:   "[{\"result\":{}}]",
 			enableFeemarket: true,
 		},
 		{
@@ -1094,8 +1101,7 @@ func (suite *KeeperTestSuite) TestTraceBlock() {
 					Tracer:         "invalid_tracer",
 				}
 			},
-			expPass:       true,
-			traceResponse: "[{\"error\":\"rpc error: code = Internal desc = tracer not found\"}]",
+			expPass: false,
 		},
 		{
 			msg: "invalid chain id",
@@ -1410,5 +1416,36 @@ func (suite *KeeperTestSuite) TestEmptyRequest() {
 			_, err := tc.queryFunc()
 			suite.Require().Error(err)
 		})
+	}
+}
+
+func TestTraceQueryInputValidation(t *testing.T) {
+	var k keeper.Keeper
+	valid := types.NewTx(big.NewInt(1), 0, &common.Address{}, big.NewInt(0), 21000, big.NewInt(1), nil, nil, nil, nil)
+	for name, req := range map[string]*types.QueryTraceTxRequest{
+		"missing message":             {},
+		"invalid decoded transaction": {Msg: &types.MsgEthereumTx{}},
+		"missing predecessor":         {Msg: valid, Predecessors: []*types.MsgEthereumTx{nil}},
+		"invalid decoded predecessor": {Msg: valid, Predecessors: []*types.MsgEthereumTx{{}}},
+		"invalid timeout":             {Msg: valid, TraceConfig: &types.TraceConfig{Timeout: "invalid"}},
+		"negative timeout":            {Msg: valid, TraceConfig: &types.TraceConfig{Timeout: "-1s"}},
+		"zero timeout":                {Msg: valid, TraceConfig: &types.TraceConfig{Timeout: "0s"}},
+		"excessive timeout":           {Msg: valid, TraceConfig: &types.TraceConfig{Timeout: "6m"}},
+		"unregistered tracer":         {Msg: valid, TraceConfig: &types.TraceConfig{Tracer: "unregisteredTracer"}},
+		"custom tracer source":        {Msg: valid, TraceConfig: &types.TraceConfig{Tracer: "{step: function(){}}"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := k.TraceTx(context.Background(), req)
+			require.Equal(t, codes.InvalidArgument, status.Code(err), "%v", err)
+		})
+	}
+	for _, req := range []*types.QueryTraceBlockRequest{
+		{Txs: []*types.MsgEthereumTx{nil}},
+		{Txs: []*types.MsgEthereumTx{{}}},
+		{TraceConfig: &types.TraceConfig{Timeout: "-1s"}},
+		{TraceConfig: &types.TraceConfig{Tracer: "unregisteredTracer"}},
+	} {
+		_, err := k.TraceBlock(context.Background(), req)
+		require.Equal(t, codes.InvalidArgument, status.Code(err), "%v", err)
 	}
 }

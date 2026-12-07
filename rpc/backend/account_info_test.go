@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"context"
 	"fmt"
 	"math/big"
 
@@ -8,7 +9,11 @@ import (
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/stretchr/testify/mock"
+	"github.com/tendermint/tendermint/libs/bytes"
 	tmrpcclient "github.com/tendermint/tendermint/rpc/client"
+	tmrpctypes "github.com/tendermint/tendermint/rpc/core/types"
+	tmtypes "github.com/tendermint/tendermint/types"
 	"google.golang.org/grpc/metadata"
 
 	"github.com/evmos/ethermint/rpc/backend/mocks"
@@ -97,7 +102,8 @@ func (suite *BackendTestSuite) TestGetProof() {
 			rpctypes.BlockNumberOrHash{BlockNumber: &blockNrInvalid},
 			func(bn rpctypes.BlockNumber, addr common.Address) {
 				client := suite.backend.clientCtx.Client.(*mocks.Client)
-				RegisterBlock(client, bn.Int64(), nil)
+				client.On("Block", context.Background(), mock.AnythingOfType("*int64")).
+					Return(&tmrpctypes.ResultBlock{Block: tmtypes.MakeBlock(bn.Int64(), nil, nil, nil)}, nil)
 				queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
 				RegisterAccount(queryClient, addr, blockNrInvalid.Int64())
 			},
@@ -111,7 +117,7 @@ func (suite *BackendTestSuite) TestGetProof() {
 			rpctypes.BlockNumberOrHash{BlockNumber: &blockNrInvalid},
 			func(bn rpctypes.BlockNumber, addr common.Address) {
 				client := suite.backend.clientCtx.Client.(*mocks.Client)
-				RegisterBlockError(client, bn.Int64())
+				client.On("Block", context.Background(), mock.AnythingOfType("*int64")).Return(nil, fmt.Errorf("block lookup failed"))
 			},
 			false,
 			&rpctypes.AccountResult{},
@@ -122,10 +128,9 @@ func (suite *BackendTestSuite) TestGetProof() {
 			[]string{"0x0"},
 			rpctypes.BlockNumberOrHash{BlockNumber: &blockNr},
 			func(bn rpctypes.BlockNumber, addr common.Address) {
-				suite.backend.ctx = rpctypes.ContextWithHeight(bn.Int64())
-
 				client := suite.backend.clientCtx.Client.(*mocks.Client)
-				RegisterBlock(client, bn.Int64(), nil)
+				client.On("Block", context.Background(), mock.AnythingOfType("*int64")).
+					Return(&tmrpctypes.ResultBlock{Block: tmtypes.MakeBlock(bn.Int64(), nil, nil, nil)}, nil)
 				queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
 				RegisterAccount(queryClient, addr, bn.Int64())
 
@@ -169,7 +174,7 @@ func (suite *BackendTestSuite) TestGetProof() {
 			suite.SetupTest()
 			tc.registerMock(*tc.blockNrOrHash.BlockNumber, tc.addr)
 
-			accRes, err := suite.backend.GetProof(tc.addr, tc.storageKeys, tc.blockNrOrHash)
+			accRes, err := suite.backend.GetProof(context.Background(), tc.addr, tc.storageKeys, tc.blockNrOrHash)
 
 			if tc.expPass {
 				suite.Require().NoError(err)
@@ -422,4 +427,31 @@ func (suite *BackendTestSuite) TestGetTransactionCount() {
 			}
 		})
 	}
+}
+
+func (suite *BackendTestSuite) TestGetProofLimitsAndCancellation() {
+	suite.SetupTest()
+	address := tests.GenerateAddress()
+	height := rpctypes.BlockNumber(4)
+	block := rpctypes.BlockNumberOrHash{BlockNumber: &height}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	_, err := suite.backend.GetProof(ctx, address, make([]string, maxGetProofKeys+1), block)
+	suite.Require().ErrorContains(err, "too many storage keys")
+
+	client := suite.backend.clientCtx.Client.(*mocks.Client)
+	client.On("Block", ctx, mock.AnythingOfType("*int64")).
+		Return(&tmrpctypes.ResultBlock{Block: tmtypes.MakeBlock(height.Int64(), nil, nil, nil)}, nil).Once()
+	client.On("ABCIQueryWithOptions", ctx, "store/evm/key",
+		bytes.HexBytes(evmtypes.StateKey(address, common.Hash{}.Bytes())),
+		tmrpcclient.ABCIQueryOptions{Height: height.Int64(), Prove: true}).
+		Run(func(mock.Arguments) { cancel() }).Return(&tmrpctypes.ResultABCIQuery{}, nil).Once()
+	_, err = suite.backend.GetProof(ctx, address, []string{"0x0", "0x1"}, block)
+	suite.Require().ErrorIs(err, context.Canceled)
+	client.AssertExpectations(suite.T())
+
+	// A caller already canceled at entry must not trigger any backend calls.
+	_, err = suite.backend.GetProof(ctx, address, nil, block)
+	suite.Require().ErrorIs(err, context.Canceled)
 }

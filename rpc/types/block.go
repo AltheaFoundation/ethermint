@@ -66,11 +66,16 @@ func NewBlockNumber(n *big.Int) BlockNumber {
 // 0, it will return an empty context and the gRPC query will use the latest block height for querying.
 // Note that all metadata are processed and removed by tendermint layer, so it wont be accessible at gRPC server level.
 func ContextWithHeight(height int64) context.Context {
+	return WithContextHeight(context.Background(), height)
+}
+
+// WithContextHeight adds query height metadata without discarding caller cancellation.
+func WithContextHeight(ctx context.Context, height int64) context.Context {
 	if height == 0 {
-		return context.Background()
+		return ctx
 	}
 
-	return metadata.AppendToOutgoingContext(context.Background(), grpctypes.GRPCBlockHeightHeader, fmt.Sprintf("%d", height))
+	return metadata.AppendToOutgoingContext(ctx, grpctypes.GRPCBlockHeightHeader, fmt.Sprintf("%d", height))
 }
 
 // UnmarshalJSON parses the given JSON fragment into a BlockNumber. It supports:

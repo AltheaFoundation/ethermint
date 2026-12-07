@@ -35,6 +35,12 @@ Ref: https://keepachangelog.com/en/1.0.0/
 
 # Changelog
 
+## Althea v0.22.5 (RPC security)
+
+- Trace queries reject invalid transaction inputs and only use the structured logger or native tracers. Caller-supplied per-transaction timeouts must be positive and no greater than five minutes.
+- `eth_getProof` allows at most 1,024 storage keys and cancels remote queries when the caller disconnects.
+- `eth_feeHistory` limits requests to 100 sorted percentiles, the configured block cap, and a combined response allocation budget. Equal percentiles remain supported.
+
 ## [v0.22.0] - 2023-04-12
 
 ### State Machine Breaking

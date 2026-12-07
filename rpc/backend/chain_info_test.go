@@ -2,6 +2,7 @@ package backend
 
 import (
 	"fmt"
+	"math"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -333,7 +334,7 @@ func (suite *BackendTestSuite) TestFeeHistory() {
 			func(validator sdk.AccAddress) {
 				var header metadata.MD
 				queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
-				suite.backend.cfg.JSONRPC.FeeHistoryCap = 0
+				suite.backend.cfg.JSONRPC.FeeHistoryCap = 2
 				RegisterParamsError(queryClient, &header, ethrpc.BlockNumber(1).Int64())
 			},
 			1,
@@ -344,11 +345,8 @@ func (suite *BackendTestSuite) TestFeeHistory() {
 		},
 		{
 			"fail - user block count higher than max block count ",
-			func(validator sdk.AccAddress) {
-				var header metadata.MD
-				queryClient := suite.backend.queryClient.QueryClient.(*mocks.EVMQueryClient)
+			func(sdk.AccAddress) {
 				suite.backend.cfg.JSONRPC.FeeHistoryCap = 0
-				RegisterParams(queryClient, &header, ethrpc.BlockNumber(1).Int64())
 			},
 			1,
 			-1,
@@ -443,6 +441,31 @@ func (suite *BackendTestSuite) TestFeeHistory() {
 			} else {
 				suite.Require().Error(err)
 			}
+		})
+	}
+}
+
+func (suite *BackendTestSuite) TestFeeHistoryRejectsInvalidRequestsBeforeLookup() {
+	for _, tc := range []struct {
+		name        string
+		blocks      ethrpc.DecimalOrHex
+		percentiles []float64
+		want        string
+	}{
+		{"too many percentiles", 1, make([]float64, maxRewardPercentiles+1), "too many reward percentiles"},
+		{"negative percentile", 1, []float64{-1}, "between 0 and 100"},
+		{"out-of-range percentile", 1, []float64{101}, "between 0 and 100"},
+		{"not a number", 1, []float64{math.NaN()}, "between 0 and 100"},
+		{"descending percentiles", 1, []float64{50, 49}, "non-decreasing"},
+		{"signed overflow", math.MaxUint64, nil, "invalid block count"},
+		{"above configured cap", 100001, nil, "higher than"},
+		{"combined allocation", 100000, make([]float64, maxRewardPercentiles), "combined block and percentile limit"},
+	} {
+		suite.Run(tc.name, func() {
+			suite.SetupTest()
+			suite.backend.cfg.JSONRPC.FeeHistoryCap = 100000
+			_, err := suite.backend.FeeHistory(tc.blocks, ethrpc.LatestBlockNumber, tc.percentiles)
+			suite.Require().ErrorContains(err, tc.want)
 		})
 	}
 }

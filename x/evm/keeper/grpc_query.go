@@ -25,6 +25,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/eth/tracers"
 	"github.com/ethereum/go-ethereum/eth/tracers/logger"
+	_ "github.com/ethereum/go-ethereum/eth/tracers/native"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -48,6 +49,7 @@ var _ types.QueryServer = Keeper{}
 
 const (
 	defaultTraceTimeout = 5 * time.Second
+	maxTraceTimeout     = 5 * time.Minute
 )
 
 // Account implements the Query/Account gRPC method
@@ -398,8 +400,17 @@ func (k Keeper) TraceTx(c context.Context, req *types.QueryTraceTxRequest) (*typ
 		return nil, status.Error(codes.InvalidArgument, "empty request")
 	}
 
-	if req.TraceConfig != nil && req.TraceConfig.Limit < 0 {
-		return nil, status.Errorf(codes.InvalidArgument, "output limit cannot be negative, got %d", req.TraceConfig.Limit)
+	timeout, err := validateTraceConfig(req.TraceConfig)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := decodeTraceTx(req.Msg)
+	if err != nil {
+		return nil, err
+	}
+	predecessors, err := decodeTraceTxs(req.Predecessors, "predecessor")
+	if err != nil {
+		return nil, err
 	}
 
 	// get the context of block beginning
@@ -424,8 +435,7 @@ func (k Keeper) TraceTx(c context.Context, req *types.QueryTraceTxRequest) (*typ
 	signer := ethtypes.MakeSigner(cfg.ChainConfig, big.NewInt(ctx.BlockHeight()))
 
 	txConfig := statedb.NewEmptyTxConfig(common.BytesToHash(ctx.HeaderHash().Bytes()))
-	for i, tx := range req.Predecessors {
-		ethTx := tx.AsTransaction()
+	for i, ethTx := range predecessors {
 		msg, err := ethTx.AsMessage(signer, cfg.BaseFee)
 		if err != nil {
 			continue
@@ -439,7 +449,6 @@ func (k Keeper) TraceTx(c context.Context, req *types.QueryTraceTxRequest) (*typ
 		txConfig.LogIndex += uint(len(rsp.Logs))
 	}
 
-	tx := req.Msg.AsTransaction()
 	txConfig.TxHash = tx.Hash()
 	if len(req.Predecessors) > 0 {
 		txConfig.TxIndex++
@@ -451,7 +460,7 @@ func (k Keeper) TraceTx(c context.Context, req *types.QueryTraceTxRequest) (*typ
 		_ = json.Unmarshal([]byte(req.TraceConfig.TracerJsonConfig), &tracerConfig)
 	}
 
-	result, _, err := k.traceTx(ctx, cfg, txConfig, signer, tx, req.TraceConfig, false, tracerConfig)
+	result, _, err := k.traceTx(ctx, cfg, txConfig, signer, tx, req.TraceConfig, timeout, false, tracerConfig)
 	if err != nil {
 		// error will be returned with detail status from traceTx
 		return nil, err
@@ -475,8 +484,13 @@ func (k Keeper) TraceBlock(c context.Context, req *types.QueryTraceBlockRequest)
 		return nil, status.Error(codes.InvalidArgument, "empty request")
 	}
 
-	if req.TraceConfig != nil && req.TraceConfig.Limit < 0 {
-		return nil, status.Errorf(codes.InvalidArgument, "output limit cannot be negative, got %d", req.TraceConfig.Limit)
+	timeout, err := validateTraceConfig(req.TraceConfig)
+	if err != nil {
+		return nil, err
+	}
+	txs, err := decodeTraceTxs(req.Txs, "transaction")
+	if err != nil {
+		return nil, err
 	}
 
 	// get the context of block beginning
@@ -500,16 +514,15 @@ func (k Keeper) TraceBlock(c context.Context, req *types.QueryTraceBlockRequest)
 		return nil, status.Error(codes.Internal, "failed to load evm config")
 	}
 	signer := ethtypes.MakeSigner(cfg.ChainConfig, big.NewInt(ctx.BlockHeight()))
-	txsLength := len(req.Txs)
+	txsLength := len(txs)
 	results := make([]*types.TxTraceResult, 0, txsLength)
 
 	txConfig := statedb.NewEmptyTxConfig(common.BytesToHash(ctx.HeaderHash().Bytes()))
-	for i, tx := range req.Txs {
+	for i, ethTx := range txs {
 		result := types.TxTraceResult{}
-		ethTx := tx.AsTransaction()
 		txConfig.TxHash = ethTx.Hash()
 		txConfig.TxIndex = uint(i)
-		traceResult, logIndex, err := k.traceTx(ctx, cfg, txConfig, signer, ethTx, req.TraceConfig, true, nil)
+		traceResult, logIndex, err := k.traceTx(ctx, cfg, txConfig, signer, ethTx, req.TraceConfig, timeout, true, nil)
 		if err != nil {
 			result.Error = err.Error()
 		} else {
@@ -529,6 +542,51 @@ func (k Keeper) TraceBlock(c context.Context, req *types.QueryTraceBlockRequest)
 	}, nil
 }
 
+func decodeTraceTx(msg *types.MsgEthereumTx) (*ethtypes.Transaction, error) {
+	if msg != nil {
+		if tx := msg.AsTransaction(); tx != nil {
+			return tx, nil
+		}
+	}
+	return nil, status.Error(codes.InvalidArgument, "missing or invalid Ethereum transaction")
+}
+
+func decodeTraceTxs(msgs []*types.MsgEthereumTx, label string) ([]*ethtypes.Transaction, error) {
+	txs := make([]*ethtypes.Transaction, len(msgs))
+	for i, msg := range msgs {
+		tx, err := decodeTraceTx(msg)
+		if err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "missing or invalid %s at index %d", label, i)
+		}
+		txs[i] = tx
+	}
+	return txs, nil
+}
+
+func validateTraceConfig(cfg *types.TraceConfig) (time.Duration, error) {
+	timeout := defaultTraceTimeout
+	if cfg == nil {
+		return timeout, nil
+	}
+	if cfg.Limit < 0 {
+		return 0, status.Errorf(codes.InvalidArgument, "output limit cannot be negative, got %d", cfg.Limit)
+	}
+	if cfg.Timeout != "" {
+		var err error
+		timeout, err = time.ParseDuration(cfg.Timeout)
+		if err != nil || timeout <= 0 || timeout > maxTraceTimeout {
+			return 0, status.Errorf(codes.InvalidArgument, "timeout must be a duration greater than zero and at most %s", maxTraceTimeout)
+		}
+	}
+	// Restrict the trace API to the structured logger and native geth v1.10.26 tracers.
+	switch cfg.Tracer {
+	case "", "4byteTracer", "callTracer", "noopTracer", "noopTracerNative", "prestateTracer", "revertReasonTracer":
+	default:
+		return 0, status.Error(codes.InvalidArgument, "unsupported tracer; only native tracers are allowed")
+	}
+	return timeout, nil
+}
+
 // traceTx do trace on one transaction, it returns a tuple: (traceResult, nextLogIndex, error).
 func (k *Keeper) traceTx(
 	ctx sdk.Context,
@@ -537,15 +595,15 @@ func (k *Keeper) traceTx(
 	signer ethtypes.Signer,
 	tx *ethtypes.Transaction,
 	traceConfig *types.TraceConfig,
+	timeout time.Duration,
 	commitMessage bool,
 	tracerJSONConfig json.RawMessage,
 ) (*interface{}, uint, error) {
-	// Assemble the structured logger or the JavaScript tracer
+	// Assemble the structured logger or a native tracer.
 	var (
 		tracer    tracers.Tracer
 		overrides *ethparams.ChainConfig
 		err       error
-		timeout   = defaultTraceTimeout
 	)
 	msg, err := tx.AsMessage(signer, cfg.BaseFee)
 	if err != nil {
@@ -579,15 +637,14 @@ func (k *Keeper) traceTx(
 	}
 
 	if traceConfig.Tracer != "" {
+		if traceConfig.Tracer == "callTracer" && len(tracerJSONConfig) != 0 {
+			var config struct{ OnlyTopCall bool }
+			if err := json.Unmarshal(tracerJSONConfig, &config); err != nil {
+				return nil, 0, status.Error(codes.InvalidArgument, "invalid callTracer configuration")
+			}
+		}
 		if tracer, err = tracers.New(traceConfig.Tracer, tCtx, tracerJSONConfig); err != nil {
 			return nil, 0, status.Error(codes.Internal, err.Error())
-		}
-	}
-
-	// Define a meaningful timeout of a single transaction trace
-	if traceConfig.Timeout != "" {
-		if timeout, err = time.ParseDuration(traceConfig.Timeout); err != nil {
-			return nil, 0, status.Errorf(codes.InvalidArgument, "timeout value: %s", err.Error())
 		}
 	}
 

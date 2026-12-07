@@ -17,6 +17,7 @@ package backend
 
 import (
 	"fmt"
+	"math"
 	"math/big"
 	"strconv"
 
@@ -153,12 +154,42 @@ func (b *Backend) GetCoinbase() (sdk.AccAddress, error) {
 	return address, nil
 }
 
+const (
+	maxRewardPercentiles = 100
+	maxFeeHistoryCells   = 1_000_000
+)
+
 // FeeHistory returns data relevant for fee estimation based on the specified range of blocks.
 func (b *Backend) FeeHistory(
 	userBlockCount rpc.DecimalOrHex, // number blocks to fetch, maximum is 100
 	lastBlock rpc.BlockNumber, // the block to start search , to oldest
 	rewardPercentiles []float64, // percentiles to fetch reward
 ) (*rpctypes.FeeHistoryResult, error) {
+	blocks := int64(userBlockCount)
+	if blocks < 0 {
+		return nil, fmt.Errorf("FeeHistory invalid block count %d", userBlockCount)
+	}
+	maxBlockCount := int64(b.cfg.JSONRPC.FeeHistoryCap)
+	if blocks > maxBlockCount {
+		return nil, fmt.Errorf("FeeHistory user block count %d higher than %d", blocks, maxBlockCount)
+	}
+	if len(rewardPercentiles) > maxRewardPercentiles {
+		return nil, fmt.Errorf("too many reward percentiles: maximum is %d", maxRewardPercentiles)
+	}
+	// Bound the aggregate response allocation even when operators raise FeeHistoryCap.
+	// Each block requires one row, one base fee, one gas ratio, and one cell per percentile.
+	if blocks > int64((maxFeeHistoryCells-1)/(3+len(rewardPercentiles))) {
+		return nil, fmt.Errorf("FeeHistory request exceeds the combined block and percentile limit")
+	}
+	for i, percentile := range rewardPercentiles {
+		if !(percentile >= 0 && percentile <= 100) {
+			return nil, fmt.Errorf("reward percentile at index %d must be between 0 and 100", i)
+		}
+		if i > 0 && percentile < rewardPercentiles[i-1] {
+			return nil, fmt.Errorf("reward percentiles must be non-decreasing")
+		}
+	}
+
 	blockEnd := int64(lastBlock)
 
 	if blockEnd < 0 {
@@ -169,12 +200,9 @@ func (b *Backend) FeeHistory(
 		blockEnd = int64(blockNumber)
 	}
 
-	blocks := int64(userBlockCount)
-	maxBlockCount := int64(b.cfg.JSONRPC.FeeHistoryCap)
-	if blocks > maxBlockCount {
-		return nil, fmt.Errorf("FeeHistory user block count %d higher than %d", blocks, maxBlockCount)
+	if blockEnd < 0 || blockEnd == math.MaxInt64 {
+		return nil, fmt.Errorf("FeeHistory invalid last block %d", blockEnd)
 	}
-
 	if blockEnd+1 < blocks {
 		blocks = blockEnd + 1
 	}
@@ -197,7 +225,7 @@ func (b *Backend) FeeHistory(
 
 	// fetch block
 	for blockID := blockStart; blockID <= blockEnd; blockID++ {
-		index := int32(blockID - blockStart)
+		index := int(blockID - blockStart)
 		// tendermint block
 		tendermintblock, err := b.TendermintBlockByNumber(rpctypes.BlockNumber(blockID))
 		if tendermintblock == nil {

@@ -16,6 +16,7 @@
 package backend
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"math/big"
@@ -51,43 +52,50 @@ func (b *Backend) GetCode(address common.Address, blockNrOrHash rpctypes.BlockNu
 	return res.Code, nil
 }
 
-// GetProof returns an account object with proof and any storage proofs
-func (b *Backend) GetProof(address common.Address, storageKeys []string, blockNrOrHash rpctypes.BlockNumberOrHash) (*rpctypes.AccountResult, error) {
-	blockNum, err := b.BlockNumberFromTendermint(blockNrOrHash)
-	if err != nil {
+const maxGetProofKeys = 1024
+
+// GetProof returns an account object with proof and any storage proofs.
+func (b *Backend) GetProof(ctx context.Context, address common.Address, storageKeys []string, blockNrOrHash rpctypes.BlockNumberOrHash) (*rpctypes.AccountResult, error) {
+	if len(storageKeys) > maxGetProofKeys {
+		return nil, fmt.Errorf("too many storage keys: maximum is %d", maxGetProofKeys)
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	height := blockNum.Int64()
-	_, err = b.TendermintBlockByNumber(blockNum)
+	blockNum, err := b.blockNumberFromTendermint(ctx, blockNrOrHash)
 	if err != nil {
-		// the error message imitates geth behavior
-		return nil, errors.New("header not found")
+		return nil, err
 	}
-	ctx := rpctypes.ContextWithHeight(height)
-
-	// if the height is equal to zero, meaning the query condition of the block is either "pending" or "latest"
+	height := blockNum.Int64()
 	if height == 0 {
-		bn, err := b.BlockNumber()
+		bn, err := b.blockNumber(ctx)
 		if err != nil {
 			return nil, err
 		}
-
 		if bn > math.MaxInt64 {
 			return nil, fmt.Errorf("not able to query block number greater than MaxInt64")
 		}
-
 		height = int64(bn)
 	}
-
+	_, err = b.tendermintBlockByNumber(ctx, rpctypes.BlockNumber(height))
+	if err != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, errors.New("header not found")
+	}
 	clientCtx := b.clientCtx.WithHeight(height)
 
 	// query storage proofs
 	storageProofs := make([]rpctypes.StorageResult, len(storageKeys))
 
 	for i, key := range storageKeys {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		hexKey := common.HexToHash(key)
-		valueBz, proof, err := b.queryClient.GetProof(clientCtx, evmtypes.StoreKey, evmtypes.StateKey(address, hexKey.Bytes()))
+		valueBz, proof, err := b.queryClient.GetProof(ctx, clientCtx, evmtypes.StoreKey, evmtypes.StateKey(address, hexKey.Bytes()))
 		if err != nil {
 			return nil, err
 		}
@@ -104,14 +112,17 @@ func (b *Backend) GetProof(address common.Address, storageKeys []string, blockNr
 		Address: address.String(),
 	}
 
-	res, err := b.queryClient.Account(ctx, req)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	res, err := b.queryClient.Account(rpctypes.WithContextHeight(ctx, height), req)
 	if err != nil {
 		return nil, err
 	}
 
 	// query account proofs
 	accountKey := authtypes.AddressStoreKey(sdk.AccAddress(address.Bytes()))
-	_, proof, err := b.queryClient.GetProof(clientCtx, authtypes.StoreKey, accountKey)
+	_, proof, err := b.queryClient.GetProof(ctx, clientCtx, authtypes.StoreKey, accountKey)
 	if err != nil {
 		return nil, err
 	}
