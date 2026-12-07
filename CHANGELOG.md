@@ -35,6 +35,10 @@ Ref: https://keepachangelog.com/en/1.0.0/
 
 # Changelog
 
+## Althea v0.22.7 (coordinated upgrade)
+
+- Guard `QueryTraceTxRequest.UnpackInterfaces` and `QueryTraceBlockRequest.UnpackInterfaces` against nil `*MsgEthereumTx` fields so malformed gRPC/REST trace requests return `InvalidArgument` instead of panicking during protobuf unmarshaling.
+
 ## Althea v0.22.6 (coordinated upgrade)
 
 - `EthereumTx` requires and consumes the sender receipt issued after EVM ante fee and nonce checks. Multiple Ethereum messages per transaction and internal EVM calls remain supported.
