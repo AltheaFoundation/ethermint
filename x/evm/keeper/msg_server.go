@@ -41,6 +41,14 @@ import (
 
 var _ types.MsgServer = &Keeper{}
 
+func (k *Keeper) requireAnteVerifiedSender(ctx sdk.Context, ethTxHash common.Hash, recovered, expected common.Address) error {
+	verified, ok := k.ConsumeAnteVerifiedSender(ctx, ethTxHash)
+	if !ok || verified != recovered || verified != expected {
+		return errorsmod.Wrap(errortypes.ErrUnauthorized, "missing or mismatched EVM ante sender receipt")
+	}
+	return nil
+}
+
 // EthereumTx implements the gRPC MsgServer interface. It receives a transaction which is then
 // executed (i.e applied) against the go-ethereum EVM. The provided SDK Context is set to the Keeper
 // so that it can implements and call the StateDB methods without receiving it as a function
@@ -76,6 +84,10 @@ func (k *Keeper) EthereumTx(goCtx context.Context, msg *types.MsgEthereumTx) (*t
 			recoveredSender.Hex(),
 			expectedSender.Hex(),
 		)
+	}
+
+	if err := k.requireAnteVerifiedSender(ctx, tx.Hash(), recoveredSender, expectedSender); err != nil {
+		return nil, err
 	}
 
 	labels := []metrics.Label{

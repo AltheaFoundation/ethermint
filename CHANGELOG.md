@@ -35,6 +35,10 @@ Ref: https://keepachangelog.com/en/1.0.0/
 
 # Changelog
 
+## Althea v0.22.6 (coordinated upgrade)
+
+- `EthereumTx` requires and consumes the sender receipt issued after EVM ante fee and nonce checks. Multiple Ethereum messages per transaction and internal EVM calls remain supported.
+
 ## Althea v0.22.5 (RPC security)
 
 - Trace queries reject invalid transaction inputs and only use the structured logger or native tracers. Caller-supplied per-transaction timeouts must be positive and no greater than five minutes.

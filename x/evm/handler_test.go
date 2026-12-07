@@ -189,6 +189,13 @@ func TestEvmTestSuite(t *testing.T) {
 	suite.Run(t, new(EvmTestSuite))
 }
 
+func (suite *EvmTestSuite) handleAnteVerifiedTx(msg *types.MsgEthereumTx) (*sdk.Result, error) {
+	if tx := msg.AsTransaction(); tx != nil {
+		suite.app.EvmKeeper.SetAnteVerifiedSender(suite.ctx, tx.Hash(), common.HexToAddress(msg.From))
+	}
+	return suite.handler(suite.ctx, msg)
+}
+
 func (suite *EvmTestSuite) TestHandleMsgEthereumTx() {
 	var tx *types.MsgEthereumTx
 	var gasLimit, gasPrice uint64
@@ -254,7 +261,7 @@ func (suite *EvmTestSuite) TestHandleMsgEthereumTx() {
 			gasFee := big.NewInt(0).Mul(big.NewInt(int64(gasLimit)), big.NewInt(int64(gasPrice)))
 			suite.FundModuleAccount(types.FeeBurner, gasFee)
 
-			res, err := suite.handler(suite.ctx, tx)
+			res, err := suite.handleAnteVerifiedTx(tx)
 
 			//nolint
 			if tc.expPass {
@@ -298,7 +305,7 @@ func (suite *EvmTestSuite) TestHandlerLogs() {
 
 	suite.FundModuleAccount(types.FeeBurner, gasFee)
 
-	result, err := suite.handler(suite.ctx, tx)
+	result, err := suite.handleAnteVerifiedTx(tx)
 	suite.Require().NoError(err, "failed to handle eth tx msg")
 
 	var txResponse types.MsgEthereumTxResponse
@@ -382,7 +389,7 @@ func (suite *EvmTestSuite) TestDeployAndCallContract() {
 	tx := types.NewTx(suite.chainID, 1, nil, big.NewInt(0), gasLimit, gasPrice, nil, nil, bytecode, nil)
 	suite.SignTx(tx)
 
-	result, err := suite.handler(suite.ctx, tx)
+	result, err := suite.handleAnteVerifiedTx(tx)
 	suite.Require().NoError(err, "failed to handle eth tx msg")
 
 	var res types.MsgEthereumTxResponse
@@ -404,7 +411,7 @@ func (suite *EvmTestSuite) TestDeployAndCallContract() {
 	tx = types.NewTx(suite.chainID, 2, &receiver, big.NewInt(0), gasLimit, gasPrice, nil, nil, bytecode, nil)
 	suite.SignTx(tx)
 
-	result, err = suite.handler(suite.ctx, tx)
+	result, err = suite.handleAnteVerifiedTx(tx)
 	suite.Require().NoError(err, "failed to handle eth tx msg")
 
 	err = proto.Unmarshal(result.Data, &res)
@@ -417,7 +424,7 @@ func (suite *EvmTestSuite) TestDeployAndCallContract() {
 	suite.SignTx(tx)
 	suite.FundModuleAccount(types.FeeBurner, gasFee)
 
-	result, err = suite.handler(suite.ctx, tx)
+	result, err = suite.handleAnteVerifiedTx(tx)
 	suite.Require().NoError(err, "failed to handle eth tx msg")
 
 	err = proto.Unmarshal(result.Data, &res)
@@ -437,7 +444,7 @@ func (suite *EvmTestSuite) TestSendTransaction() {
 	tx := types.NewTx(suite.chainID, 1, &common.Address{0x1}, big.NewInt(1), gasLimit, gasPrice, nil, nil, nil, nil)
 	suite.SignTx(tx)
 
-	result, err := suite.handler(suite.ctx, tx)
+	result, err := suite.handleAnteVerifiedTx(tx)
 	suite.Require().NoError(err)
 	suite.Require().NotNil(result)
 }
@@ -514,7 +521,7 @@ func (suite *EvmTestSuite) TestOutOfGasWhenDeployContract() {
 		}
 	}()
 
-	suite.handler(suite.ctx, tx)
+	suite.handleAnteVerifiedTx(tx)
 	suite.Require().Fail("panic did not happen")
 }
 
@@ -527,7 +534,7 @@ func (suite *EvmTestSuite) TestErrorWhenDeployContract() {
 	tx := types.NewTx(suite.chainID, 1, nil, big.NewInt(0), gasLimit, gasPrice, nil, nil, bytecode, nil)
 	suite.SignTx(tx)
 
-	result, _ := suite.handler(suite.ctx, tx)
+	result, _ := suite.handleAnteVerifiedTx(tx)
 	var res types.MsgEthereumTxResponse
 
 	_ = proto.Unmarshal(result.Data, &res)
@@ -636,6 +643,7 @@ func (suite *EvmTestSuite) TestERC20TransferReverted() {
 			err = k.DeductTxCostsFromUserBalance(suite.ctx, fees, common.HexToAddress(tx.From))
 			suite.Require().NoError(err)
 
+			k.SetAnteVerifiedSender(suite.ctx, tx.AsTransaction().Hash(), common.HexToAddress(tx.From))
 			res, err := k.EthereumTx(sdk.WrapSDKContext(suite.ctx), tx)
 			suite.Require().NoError(err)
 
@@ -709,6 +717,7 @@ func (suite *EvmTestSuite) TestContractDeploymentRevert() {
 			db.SetNonce(suite.from, nonce+1)
 			suite.Require().NoError(db.Commit())
 
+			k.SetAnteVerifiedSender(suite.ctx, tx.AsTransaction().Hash(), common.HexToAddress(tx.From))
 			rsp, err := k.EthereumTx(sdk.WrapSDKContext(suite.ctx), tx)
 			suite.Require().NoError(err)
 			suite.Require().True(rsp.Failed())

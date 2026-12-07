@@ -55,6 +55,7 @@ const (
 	prefixTransientTxIndex
 	prefixTransientLogSize
 	prefixTransientGasUsed
+	prefixAnteVerifiedSender
 )
 
 // KVStore key prefixes
@@ -66,10 +67,11 @@ var (
 
 // Transient Store key prefixes
 var (
-	KeyPrefixTransientBloom   = []byte{prefixTransientBloom}
-	KeyPrefixTransientTxIndex = []byte{prefixTransientTxIndex}
-	KeyPrefixTransientLogSize = []byte{prefixTransientLogSize}
-	KeyPrefixTransientGasUsed = []byte{prefixTransientGasUsed}
+	KeyPrefixTransientBloom     = []byte{prefixTransientBloom}
+	KeyPrefixTransientTxIndex   = []byte{prefixTransientTxIndex}
+	KeyPrefixTransientLogSize   = []byte{prefixTransientLogSize}
+	KeyPrefixTransientGasUsed   = []byte{prefixTransientGasUsed}
+	KeyPrefixAnteVerifiedSender = []byte{prefixAnteVerifiedSender}
 )
 
 // AddressStoragePrefix returns a prefix to iterate over a given account storage.

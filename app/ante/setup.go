@@ -25,6 +25,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	errortypes "github.com/cosmos/cosmos-sdk/types/errors"
 	authante "github.com/cosmos/cosmos-sdk/x/auth/ante"
+	"github.com/ethereum/go-ethereum/common"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
 	evmtypes "github.com/evmos/ethermint/x/evm/types"
 )
@@ -78,6 +79,10 @@ func (eeed EthEmitEventDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulat
 		msgEthTx, ok := msg.(*evmtypes.MsgEthereumTx)
 		if !ok {
 			return ctx, errorsmod.Wrapf(errortypes.ErrUnknownRequest, "invalid message type %T, expected %T", msg, (*evmtypes.MsgEthereumTx)(nil))
+		}
+		if simulate || !(ctx.IsCheckTx() || ctx.IsReCheckTx()) {
+			// Only execution needs the receipt; do not accumulate it in check state.
+			eeed.evmKeeper.SetAnteVerifiedSender(ctx, msgEthTx.AsTransaction().Hash(), common.HexToAddress(msgEthTx.From))
 		}
 
 		// emit ethereum tx hash as an event so that it can be indexed by Tendermint for query purposes

@@ -16,6 +16,7 @@
 package keeper
 
 import (
+	"crypto/sha256"
 	"math/big"
 
 	errorsmod "cosmossdk.io/errors"
@@ -204,6 +205,30 @@ func (k Keeper) SetBlockBloomTransient(ctx sdk.Context, bloom *big.Int) {
 func (k Keeper) SetTxIndexTransient(ctx sdk.Context, index uint64) {
 	store := ctx.TransientStore(k.transientKey)
 	store.Set(types.KeyPrefixTransientTxIndex, sdk.Uint64ToBigEndian(index))
+}
+
+// SetAnteVerifiedSender records the sender after successful EVM ante processing.
+func (k Keeper) SetAnteVerifiedSender(ctx sdk.Context, ethTxHash common.Hash, verifiedSender common.Address) {
+	ctx.TransientStore(k.transientKey).Set(anteVerifiedSenderKey(ctx, ethTxHash), verifiedSender.Bytes())
+}
+
+// ConsumeAnteVerifiedSender returns and removes the receipt for this outer and inner transaction.
+func (k Keeper) ConsumeAnteVerifiedSender(ctx sdk.Context, ethTxHash common.Hash) (common.Address, bool) {
+	store := ctx.TransientStore(k.transientKey)
+	key := anteVerifiedSenderKey(ctx, ethTxHash)
+	if sender := store.Get(key); sender != nil {
+		store.Delete(key)
+		return common.BytesToAddress(sender), true
+	}
+	return common.Address{}, false
+}
+
+func anteVerifiedSenderKey(ctx sdk.Context, ethTxHash common.Hash) []byte {
+	outerHash := sha256.Sum256(ctx.TxBytes())
+	key := make([]byte, 0, len(types.KeyPrefixAnteVerifiedSender)+len(outerHash)+len(ethTxHash))
+	key = append(key, types.KeyPrefixAnteVerifiedSender...)
+	key = append(key, outerHash[:]...)
+	return append(key, ethTxHash[:]...)
 }
 
 // GetTxIndexTransient returns EVM transaction index on the current block.
